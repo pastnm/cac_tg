@@ -1,17 +1,51 @@
-name: "cac"
+name: cac
 
 on:
   workflow_dispatch:
+    inputs:
+      preview:
+        description: Check sources without notifying or saving
+        type: boolean
+        default: false
   schedule:
     - cron: '10 * * * *'
     - cron: '40 * * * *'
 
+permissions:
+  contents: write
+
+concurrency:
+  group: cac-monitor
+  cancel-in-progress: false
+
 jobs:
   cac:
-    uses: invalidunit/check_change/.github/workflows/cac_telegram.yml@main
-    secrets:
-      _token: ${{ secrets._token }}
-      _chap_id: ${{ secrets._chap_id }}
-
-  remove_all_old_actions:
-    uses: invalidunit/action/.github/workflows/remove_all_actions.yml@main
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - name: Verify owner and tests
+        run: |
+          test "$(head -1 whoami)" = "$GITHUB_ACTOR"
+          python3 -m unittest -v
+      - name: Monitor
+        id: monitor
+        env:
+          _TOKEN: ${{ secrets._TOKEN }}
+          _CHAP_ID: ${{ secrets._CHAP_ID }}
+          VERIFY_TELEGRAM: '1'
+          DRY_RUN: ${{ inputs.preview && '1' || '0' }}
+        run: python3 -u monitor.py
+      - name: Save confirmed changes
+        if: ${{ !cancelled() && !inputs.preview && steps.monitor.outcome != 'skipped' }}
+        run: |
+          git add -- Library/Caches Library/Record
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'save caches'
+            git push origin HEAD:main
+          fi

@@ -1,0 +1,31 @@
+name: Retain seven days of monitor history
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: List expired monitor runs and prune only on schedule
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d '7 days ago' +%FT%TZ)
+          gh api --paginate "repos/$GH_REPO/actions/workflows/main.yml/runs?status=completed&created=%3C$cutoff&per_page=100" \
+            --jq ".workflow_runs[] | select(.status == \"completed\" and .updated_at < \"$cutoff\") | .id" > "$RUNNER_TEMP/expired"
+          echo "Expired monitor runs: $(wc -l < "$RUNNER_TEMP/expired")"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            while read -r id; do
+              gh api -X DELETE "repos/$GH_REPO/actions/runs/$id"
+              sleep 2
+            done < "$RUNNER_TEMP/expired"
+          fi
